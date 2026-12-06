@@ -8,3 +8,6 @@ create table if not exists public.degree_os_data (
 );
 
 alter table public.degree_os_data enable row level security;
+
+grant usage on schema public to service_role;
+grant select, insert, update, delete on table public.degree_os_data to service_role;
