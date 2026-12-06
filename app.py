@@ -2,6 +2,7 @@ import os
 from datetime import datetime, date
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 from supabase import create_client
 from google import genai
 from google.genai import types
@@ -78,66 +79,166 @@ def normalize_dataset(filename: str, df: pd.DataFrame) -> pd.DataFrame:
     }
     return df.rename(columns=rename)
 
-# Custom Styling for Professional Academic Dashboard
+
+def get_gemini_api_key() -> str:
+    try:
+        return str(st.secrets.get("GEMINI_API_KEY", "") or os.getenv("GEMINI_API_KEY", "")).strip()
+    except Exception:
+        return os.getenv("GEMINI_API_KEY", "").strip()
+
+
+def generate_gemini_answer(question: str, api_key: str, context: str, instruction: str) -> str:
+    client = genai.Client(api_key=api_key)
+    available = {
+        model.name.rsplit("/", 1)[-1]
+        for model in client.models.list()
+        if getattr(model, "name", None)
+    }
+    last_error = None
+    for model_name in ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite"):
+        if model_name not in available:
+            continue
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=f"{context}\n\nStudent question: {question}\nAnswer concisely and student-friendly.",
+                config=types.GenerateContentConfig(
+                    system_instruction=instruction,
+                    temperature=0.2,
+                    max_output_tokens=350,
+                ),
+            )
+            return response.text or "I cannot verify that from the current Degree OS data."
+        except Exception as error:
+            last_error = error
+            if "404" not in str(error):
+                raise
+    if last_error:
+        raise last_error
+    raise RuntimeError("No Flash-Lite Gemini model is available to this API key.")
+
+
+def degree_ai_context() -> str:
+    sources = [
+        ("Semesters", "semesters.csv"),
+        ("Courses", "courses.csv"),
+        ("Academic calendar", "calendar.csv"),
+        ("Assessments", "assessments.csv"),
+        ("Scores", "scores.csv"),
+        ("Plan and checklist", "plan_checklist.csv"),
+        ("University syllabus", "university_syllabus.csv"),
+    ]
+    parts = []
+    for label, filename in sources:
+        frame = load_csv(filename)
+        if not frame.empty:
+            dataset = frame.fillna("").to_json(orient="records", force_ascii=False)
+            parts.append(f"{label}: {dataset[:7000]}")
+    return "\n\n".join(parts) or "No degree data is available yet."
+
+# Purple-night academic dashboard theme
 st.markdown(
     """
     <style>
+    :root { color-scheme: dark; --ink:#f5f2ff; --muted:#aaa5bf; --panel:rgba(27,24,39,.86); --line:rgba(203,179,255,.16); --violet:#a879ff; }
+    html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] { background-color:#100e17; color:var(--ink); }
+    .stApp {
+        color:var(--ink);
+        background:radial-gradient(ellipse at 15% 2%,rgba(119,55,193,.26),transparent 42%),radial-gradient(ellipse at 90% 18%,rgba(93,48,158,.19),transparent 38%),linear-gradient(145deg,#100e17 0%,#171321 54%,#100f18 100%);
+    }
+    [data-testid="stHeader"] { background:rgba(16,14,23,.72); }
+    [data-testid="stSidebar"] { background:linear-gradient(180deg,#15111f 0%,#100e17 100%); border-right:1px solid var(--line); }
+    [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] h3 { color:#f7efff; letter-spacing:.02em; }
+    [data-testid="stSidebar"] [role="radiogroup"] label { border-radius:12px; padding:.2rem .5rem; transition:background .2s ease,transform .2s ease; }
+    [data-testid="stSidebar"] [role="radiogroup"] label:hover { background:rgba(168,121,255,.12); transform:translateX(3px); }
+    .block-container { padding-top:2.4rem; padding-bottom:6rem; max-width:1480px; }
     .main-header {
-        font-size: 2.1rem;
+        font-size:clamp(2rem,4vw,3rem);
         font-weight: 700;
-        color: #1E293B;
-        margin-bottom: 0.2rem;
+        letter-spacing:-.045em;
+        color:#fbf8ff;
+        margin-bottom:.35rem;
+        text-shadow:0 0 34px rgba(168,121,255,.18);
     }
     .sub-header {
         font-size: 1rem;
-        color: #64748B;
-        margin-bottom: 1.5rem;
+        color:var(--muted);
+        margin-bottom:1.7rem;
     }
     .metric-card {
-        background-color: #F8FAFC;
-        border: 1px solid #E2E8F0;
-        border-radius: 8px;
-        padding: 1rem 1.2rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+        position:relative; overflow:hidden;
+        background:linear-gradient(145deg,rgba(38,32,54,.96),rgba(24,22,35,.96));
+        border:1px solid var(--line); border-radius:20px; padding:1.25rem 1.35rem;
+        box-shadow:0 18px 45px rgba(0,0,0,.2),inset 0 1px rgba(255,255,255,.035);
+        transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease;
+        animation:card-rise .55s both;
     }
+    .metric-card:hover { transform:translateY(-4px); border-color:rgba(190,151,255,.48); box-shadow:0 20px 48px rgba(9,6,17,.45),0 0 24px rgba(140,82,220,.12); }
+    .metric-card::after { content:""; position:absolute; top:-46px; right:-35px; width:115px; height:115px; background:radial-gradient(circle,rgba(168,121,255,.2),transparent 70%); pointer-events:none; }
     .metric-card h4 {
         margin: 0;
         font-size: 0.85rem;
-        color: #64748B;
+        color:#bbb2d1;
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.05em;
     }
     .metric-card p {
         margin: 0.35rem 0 0 0;
-        font-size: 1.6rem;
+        font-size:clamp(1.25rem,2vw,1.75rem);
         font-weight: 700;
-        color: #0F172A;
+        color:#fcfaff;
     }
+    .metric-card h3 { color:#f6efff !important; }
+    h1,h2,h3,h4,h5,h6,p,label { color:inherit; }
+    h2,h3 { letter-spacing:-.025em; }
+    [data-testid="stMetric"] { background:var(--panel); border:1px solid var(--line); padding:1rem 1.1rem; border-radius:17px; }
+    [data-testid="stMetricLabel"] { color:#b9b0ce; }
+    [data-testid="stMetricValue"] { color:#faf7ff; }
+    [data-testid="stDataFrame"],[data-testid="stTable"] { border:1px solid var(--line); border-radius:16px; overflow:hidden; }
+    [data-testid="stAlert"] { border-radius:16px; border:1px solid var(--line); background:rgba(41,33,57,.78); }
+    [data-testid="stProgressBar"] > div > div { background:linear-gradient(90deg,#8955ec,#e18bdf); box-shadow:0 0 18px rgba(168,121,255,.4); }
+    [data-testid="stTextInput"] input,[data-testid="stDateInput"] input,[data-testid="stNumberInput"] input,[data-testid="stTextArea"] textarea,[data-testid="stSelectbox"] [data-baseweb="select"] > div { background:rgba(25,22,36,.92); color:#f5f2ff; border-color:var(--line); border-radius:12px; }
+    [data-testid="stTextInput"] input:focus,[data-testid="stTextArea"] textarea:focus { border-color:#ae82ff; box-shadow:0 0 0 1px #ae82ff; }
+    .stButton > button,[data-testid="stFormSubmitButton"] button { border:1px solid rgba(194,162,255,.36); border-radius:13px; background:linear-gradient(135deg,#8152db,#a35fce); color:white; font-weight:650; box-shadow:0 8px 22px rgba(103,58,168,.22); transition:transform .18s ease,filter .18s ease,box-shadow .18s ease; }
+    .stButton > button:hover,[data-testid="stFormSubmitButton"] button:hover { transform:translateY(-2px); filter:brightness(1.12); box-shadow:0 12px 28px rgba(145,89,223,.32); color:white; }
+    .stButton > button:active { transform:scale(.96); }
+    hr { border-color:var(--line); }
+    code { color:#d9b7ff; background:rgba(168,121,255,.1); }
     .tag-completed {
-        background-color: #DEF7EC;
-        color: #03543F;
+        background-color:rgba(76,211,159,.16);
+        color:#82f0c2;
         padding: 3px 8px;
-        border-radius: 4px;
+        border-radius:999px;
         font-size: 0.8rem;
         font-weight: 600;
     }
     .tag-progress {
-        background-color: #FEF08A;
-        color: #713F12;
+        background-color:rgba(255,204,105,.15);
+        color:#ffd382;
         padding: 3px 8px;
-        border-radius: 4px;
+        border-radius:999px;
         font-size: 0.8rem;
         font-weight: 600;
     }
     .tag-notstarted {
-        background-color: #F1F5F9;
-        color: #475569;
+        background-color:rgba(174,164,201,.14);
+        color:#c6bfd8;
         padding: 3px 8px;
-        border-radius: 4px;
+        border-radius:999px;
         font-size: 0.8rem;
         font-weight: 600;
     }
+    .st-key-floating_cat { position:fixed; right:max(22px,env(safe-area-inset-right)); bottom:max(22px,env(safe-area-inset-bottom)); z-index:9999; width:auto; }
+    .st-key-floating_cat [data-testid="stPopover"] > button { width:72px; height:72px; padding:0; border-radius:50%; border:1px solid rgba(223,193,255,.75); background:radial-gradient(circle at 35% 25%,#bd8dff,#7044a9 62%,#37204d); color:#fff; font-size:2rem; box-shadow:0 0 0 7px rgba(157,98,225,.10),0 0 34px rgba(172,113,255,.48),0 16px 38px rgba(0,0,0,.45); animation:cat-float 3.6s ease-in-out infinite; }
+    .st-key-floating_cat [data-testid="stPopover"] > button:hover { transform:translateY(-4px) scale(1.04); }
+    .st-key-floating_cat [data-testid="stPopoverBody"] { width:min(360px,calc(100vw - 34px)); background:#1b1726; border:1px solid rgba(192,158,255,.3); border-radius:20px; box-shadow:0 24px 70px rgba(0,0,0,.6); }
+    .cat-title { color:#f5eaff; font-size:1.1rem; font-weight:750; }
+    .cat-subtitle { color:#bdb1d2; font-size:.86rem; }
+    @keyframes card-rise { from { opacity:0; transform:translateY(9px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes cat-float { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-7px); } }
+    @media (max-width:700px) { .block-container { padding-left:1rem; padding-right:1rem; } .st-key-floating_cat [data-testid="stPopover"] > button { width:62px; height:62px; } }
+    @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1079,45 +1180,7 @@ elif menu_selection == "10. Ask Degree AI":
 
         return missing_answer, []
 
-    def answer_with_gemini(question, key):
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=key)
-        available = {
-            model.name.rsplit("/", 1)[-1]
-            for model in client.models.list()
-            if getattr(model, "name", None)
-        }
-        candidates = ["gemini-3.1-flash-lite", "gemini-2.5-flash-lite"]
-        last_error = None
-        for model_name in candidates:
-            if model_name not in available:
-                continue
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=f"{context_string}\n\nStudent question: {question}\nAnswer concisely and student-friendly.",
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        temperature=0.2,
-                        max_output_tokens=300,
-                    ),
-                )
-                return response.text or missing_answer
-            except Exception as error:
-                last_error = error
-                if "404" not in str(error):
-                    raise
-        if last_error:
-            raise last_error
-        raise RuntimeError("No free-tier Flash-Lite model is available to this API key.")
-
-    api_key = ""
-    try:
-        api_key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
-    except Exception:
-        pass
+    api_key = get_gemini_api_key()
 
     user_query = st.text_input(
         "Ask a question about your degree data:",
@@ -1129,7 +1192,9 @@ elif menu_selection == "10. Ask Degree AI":
         elif api_key:
             try:
                 with st.spinner("Checking your Degree OS data..."):
-                    answer = answer_with_gemini(user_query, api_key)
+                    answer = generate_gemini_answer(
+                        user_query, api_key, context_string, system_instruction
+                    )
                 st.markdown(answer)
                 areas = [area for area, _ in ai_sources if not ai_data[area].empty]
                 st.caption("Data areas used: " + (", ".join(areas) if areas else "None"))
@@ -1224,3 +1289,120 @@ elif menu_selection == "11. Data Admin":
             if save_csv(selected_file, edited_df):
                 st.success(f"Successfully saved updates to `data/{selected_file}`!")
                 st.rerun()
+
+
+# ==========================================
+# FLOATING MISO STUDY CAT
+# ==========================================
+components.html(
+    """
+    <script>
+    (() => {
+      try {
+        const host = window.parent;
+        const doc = host.document;
+        if (host.__degreeOsMagicInstalled) return;
+        host.__degreeOsMagicInstalled = true;
+
+        const style = doc.createElement("style");
+        style.textContent = `
+          .degree-magic-spark { position:fixed; z-index:9998; pointer-events:none; color:#e6c6ff;
+            font:14px/1 Georgia,serif; text-shadow:0 0 9px #c08aff,0 0 18px #9d5cff;
+            animation:degree-spark-drift .78s ease-out forwards; }
+          @keyframes degree-spark-drift { 0% { opacity:0; transform:translate(-50%,-35%) scale(.35) rotate(0deg); }
+            20% { opacity:1; } 100% { opacity:0; transform:translate(-50%,-34px) scale(1.3) rotate(65deg); } }
+        `;
+        doc.head.appendChild(style);
+        let lastSpark = 0;
+        const reduceMotion = host.matchMedia && host.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        doc.addEventListener("pointermove", (event) => {
+          if (reduceMotion || event.pointerType === "touch" || Date.now() - lastSpark < 32) return;
+          lastSpark = Date.now();
+          const spark = doc.createElement("span");
+          spark.className = "degree-magic-spark";
+          spark.textContent = Math.random() > .55 ? "✦" : "✧";
+          spark.style.left = `${event.clientX}px`;
+          spark.style.top = `${event.clientY}px`;
+          doc.body.appendChild(spark);
+          host.setTimeout(() => spark.remove(), 850);
+        }, { passive: true });
+
+        doc.addEventListener("click", (event) => {
+          if (!event.target.closest(".st-key-floating_cat [data-testid='stPopover'] > button")) return;
+          try {
+            const AudioContext = host.AudioContext || host.webkitAudioContext;
+            if (!AudioContext) return;
+            const audio = new AudioContext();
+            const tone = audio.createOscillator();
+            const purrWave = audio.createOscillator();
+            const volume = audio.createGain();
+            const wobble = audio.createGain();
+            tone.type = "triangle";
+            tone.frequency.value = 58;
+            purrWave.type = "sine";
+            purrWave.frequency.value = 24;
+            volume.gain.value = .012;
+            wobble.gain.value = .005;
+            purrWave.connect(wobble);
+            wobble.connect(volume.gain);
+            tone.connect(volume);
+            volume.connect(audio.destination);
+            tone.start();
+            purrWave.start();
+            volume.gain.setTargetAtTime(.0001, audio.currentTime + .55, .12);
+            tone.stop(audio.currentTime + 1.05);
+            purrWave.stop(audio.currentTime + 1.05);
+            host.setTimeout(() => audio.close(), 1300);
+          } catch (_) {}
+        }, true);
+      } catch (_) {
+        // The app styling and cat helper remain usable if the browser blocks iframe effects.
+      }
+    })();
+    </script>
+    """,
+    height=0,
+    scrolling=False,
+)
+
+if "miso_chat" not in st.session_state:
+    st.session_state.miso_chat = []
+
+with st.container(key="floating_cat"):
+    with st.popover("🐈‍⬛", help="Ask Miso, your degree study cat"):
+        st.markdown('<div class="cat-title">Miso’s Study Nook ✨</div>', unsafe_allow_html=True)
+        st.markdown('<div class="cat-subtitle">A tiny purr-sonal assistant for your degree.</div>', unsafe_allow_html=True)
+        with st.form("miso_question_form", clear_on_submit=True):
+            miso_question = st.text_input(
+                "Ask Miso",
+                placeholder="What should I work on next?",
+                label_visibility="collapsed",
+            )
+            miso_submit = st.form_submit_button("Ask Miso ✦", use_container_width=True)
+
+        if miso_submit:
+            if not miso_question.strip():
+                st.info("Miso is listening. Type a question first.")
+            else:
+                st.session_state.miso_chat.append({"role": "user", "content": miso_question.strip()})
+                gemini_key = get_gemini_api_key()
+                if not gemini_key:
+                    answer = "I’m ready to help! Add your Gemini key as `GEMINI_API_KEY` in `.env`, then restart Degree OS."
+                else:
+                    try:
+                        with st.spinner("Miso is thinking and purring…"):
+                            answer = generate_gemini_answer(
+                                miso_question.strip(),
+                                gemini_key,
+                                degree_ai_context(),
+                                "You are Miso, a cute and thoughtful cat study assistant. Answer only from the supplied Degree OS data. If the answer is not in the data, say you cannot verify it. Keep replies warm, concise, and useful for a student.",
+                            )
+                    except Exception as error:
+                        answer = f"Miso had trouble reaching Gemini: {error}"
+                st.session_state.miso_chat.append({"role": "assistant", "content": answer})
+
+        if not st.session_state.miso_chat:
+            st.caption("Psst… I can help with courses, deadlines, scores, and your checklist.")
+        for message in st.session_state.miso_chat[-8:]:
+            with st.chat_message(message["role"], avatar="🐈‍⬛" if message["role"] == "assistant" else "🧑‍🎓"):
+                st.markdown(message["content"])
