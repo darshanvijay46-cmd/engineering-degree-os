@@ -1,7 +1,9 @@
 import os
 from datetime import datetime, date
+from dotenv import load_dotenv
 import pandas as pd
 import streamlit as st
+from supabase import create_client
 from google import genai
 from google.genai import types
 
@@ -18,6 +20,39 @@ st.set_page_config(
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
+
+def get_supabase_client():
+    """Return a cached Supabase client when server-side credentials are set."""
+    try:
+        url = str(st.secrets.get("SUPABASE_URL", "") or os.getenv("SUPABASE_URL", "")).strip()
+        key = str(st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "") or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
+    except Exception:
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    if not url or not key:
+        return None
+    return _cached_supabase_client(url, key)
+
+
+@st.cache_resource(show_spinner=False)
+def _cached_supabase_client(url: str, key: str):
+    return create_client(url, key)
+
+
+def normalize_dataset(filename: str, df: pd.DataFrame) -> pd.DataFrame:
+    aliases = {
+        "courses.csv": {"course_name": "course_title", "syllabus": "syllabus_topics"},
+        "assessments.csv": {"date": "due_date"},
+        "scores.csv": {"score": "score_obtained", "max_marks": "max_score"},
+    }
+    rename = {
+        old: new
+        for old, new in aliases.get(filename, {}).items()
+        if old in df.columns and new not in df.columns
+    }
+    return df.rename(columns=rename)
 
 # Custom Styling for Professional Academic Dashboard
 st.markdown(
@@ -154,47 +189,56 @@ DEFAULT_SCHEMAS = {
 
 
 def load_csv(filename: str) -> pd.DataFrame:
+    client = get_supabase_client()
+    if client:
+        dataset = filename.removesuffix(".csv")
+        try:
+            response = (
+                client.table("degree_os_data")
+                .select("rows")
+                .eq("dataset", dataset)
+                .limit(1)
+                .execute()
+            )
+            if response.data:
+                return normalize_dataset(
+                    filename, pd.DataFrame(response.data[0].get("rows") or [])
+                )
+            # Keep local CSVs available as the initial data source until imported.
+        except Exception as e:
+            st.error(f"Supabase read failed for `{dataset}`: {e}")
+            return pd.DataFrame(columns=DEFAULT_SCHEMAS.get(filename, []))
+
     file_path = os.path.join(DATA_DIR, filename)
     if not os.path.exists(file_path):
         return pd.DataFrame(columns=DEFAULT_SCHEMAS.get(filename, []))
     try:
         df = pd.read_csv(file_path)
-        # Accept common alternate headers used by course CSVs and normalize
-        # them for the rest of the app.
-        if filename == "courses.csv":
-            aliases = {
-                "course_name": "course_title",
-                "syllabus": "syllabus_topics",
-            }
-            rename = {
-                old: new
-                for old, new in aliases.items()
-                if old in df.columns and new not in df.columns
-            }
-            df = df.rename(columns=rename)
-        elif filename == "assessments.csv":
-            # The supplied assessment file calls this column `date`; the
-            # dashboard and assistant use the clearer canonical name.
-            if "date" in df.columns and "due_date" not in df.columns:
-                df = df.rename(columns={"date": "due_date"})
-        elif filename == "scores.csv":
-            aliases = {
-                "score": "score_obtained",
-                "max_marks": "max_score",
-            }
-            rename = {
-                old: new
-                for old, new in aliases.items()
-                if old in df.columns and new not in df.columns
-            }
-            df = df.rename(columns=rename)
-        return df
+        return normalize_dataset(filename, df)
     except Exception as e:
         st.warning(f"Unable to parse `{filename}`: {e}")
         return pd.DataFrame(columns=DEFAULT_SCHEMAS.get(filename, []))
 
 
 def save_csv(filename: str, df: pd.DataFrame) -> bool:
+    client = get_supabase_client()
+    if client:
+        dataset = filename.removesuffix(".csv")
+        # Convert pandas NaN/NaT and date values into JSON-safe values.
+        records = df.astype(object).where(pd.notna(df), None).to_dict(orient="records")
+        records = [
+            {key: value.isoformat() if hasattr(value, "isoformat") else value for key, value in row.items()}
+            for row in records
+        ]
+        try:
+            client.table("degree_os_data").upsert(
+                {"dataset": dataset, "rows": records}, on_conflict="dataset"
+            ).execute()
+            return True
+        except Exception as e:
+            st.error(f"Supabase save failed for `{dataset}`: {e}")
+            return False
+
     file_path = os.path.join(DATA_DIR, filename)
     try:
         df.to_csv(file_path, index=False)
@@ -229,7 +273,7 @@ menu_selection = st.sidebar.radio(
 )
 
 st.sidebar.divider()
-st.sidebar.caption("System: Python + Streamlit + CSV")
+st.sidebar.caption("System: Python + Streamlit + Supabase / CSV")
 st.sidebar.caption(f"Data Folder: `{DATA_DIR}`")
 
 
@@ -1095,6 +1139,24 @@ elif menu_selection == "11. Data Admin":
         "plan_checklist.csv",
         "university_syllabus.csv",
     ]
+
+    if get_supabase_client():
+        st.info("Supabase is connected. Save Changes writes to Supabase. Local CSV files are used to seed datasets that are not in Supabase yet.")
+        if st.button("Import all local CSV data into Supabase"):
+            imported = 0
+            for filename in available_files:
+                local_path = os.path.join(DATA_DIR, filename)
+                if os.path.exists(local_path):
+                    try:
+                        local_df = normalize_dataset(filename, pd.read_csv(local_path))
+                        if save_csv(filename, local_df):
+                            imported += 1
+                    except Exception as e:
+                        st.error(f"Could not import `{filename}`: {e}")
+            st.success(f"Imported {imported} CSV datasets into Supabase.")
+            st.rerun()
+    else:
+        st.info("Supabase is not configured yet. The app is using local CSV files.")
 
     selected_file = st.selectbox(
         "Select CSV Dataset to Edit",
