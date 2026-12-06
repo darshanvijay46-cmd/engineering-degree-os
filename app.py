@@ -1,6 +1,5 @@
 import os
 from datetime import datetime, date
-from dotenv import load_dotenv
 import pandas as pd
 import streamlit as st
 from supabase import create_client
@@ -20,7 +19,32 @@ st.set_page_config(
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 os.makedirs(DATA_DIR, exist_ok=True)
-load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
+
+def load_local_env_file():
+    """Load simple KEY=VALUE entries without requiring an extra dependency."""
+    env_path = os.path.join(os.path.dirname(__file__), ".env")
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, encoding="utf-8") as env_file:
+            for line in env_file:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].lstrip()
+                name, separator, value = line.partition("=")
+                if separator and name.strip():
+                    value = value.strip()
+                    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                        value = value[1:-1]
+                    os.environ.setdefault(name.strip(), value)
+    except OSError:
+        pass
+
+
+load_local_env_file()
 
 
 def get_supabase_client():
@@ -1140,8 +1164,16 @@ elif menu_selection == "11. Data Admin":
         "university_syllabus.csv",
     ]
 
-    if get_supabase_client():
-        st.info("Supabase is connected. Save Changes writes to Supabase. Local CSV files are used to seed datasets that are not in Supabase yet.")
+    supabase_client = get_supabase_client()
+    supabase_connected = False
+    if supabase_client:
+        try:
+            supabase_client.table("degree_os_data").select("dataset").limit(1).execute()
+            supabase_connected = True
+            st.success("Connected to Supabase. Save Changes writes to Supabase. Local CSV files can seed datasets that are not imported yet.")
+        except Exception as e:
+            st.error(f"Supabase settings are present, but the database check failed: {e}. Check the project URL and server-side service role key, and make sure `supabase/schema.sql` has been run in this project.")
+    if supabase_connected:
         if st.button("Import all local CSV data into Supabase"):
             imported = 0
             for filename in available_files:
@@ -1155,8 +1187,8 @@ elif menu_selection == "11. Data Admin":
                         st.error(f"Could not import `{filename}`: {e}")
             st.success(f"Imported {imported} CSV datasets into Supabase.")
             st.rerun()
-    else:
-        st.info("Supabase is not configured yet. The app is using local CSV files.")
+    elif not supabase_client:
+        st.info("Supabase is not configured. Add `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` to `.env`. The app is using local CSV files.")
 
     selected_file = st.selectbox(
         "Select CSV Dataset to Edit",
